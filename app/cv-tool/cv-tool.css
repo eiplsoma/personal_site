@@ -556,6 +556,28 @@ label.btn-like:focus-within {
 }
 
 @media print {
+  /* Browsers drop element backgrounds when printing unless the user ticks
+     "Background graphics" - and phone print dialogs have no such option, so
+     the dark sidebar, footer bar and name highlight vanished while their
+     white text stayed (white on white). Force them to print. */
+  .cv-page,
+  .cv-page * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  /* The editor and tab bar are only hidden by the visibility rule below, so
+     they would still take up layout space; on phones that spilled onto a
+     blank second page. Take them out of the flow and let the page height
+     follow its content instead of the viewport. */
+  .cv-tool-page {
+    display: block;
+    height: auto;
+    overflow: visible;
+  }
+  .cv-tool-editor,
+  .cv-tool-mobile-tabs {
+    display: none;
+  }
   body * {
     visibility: hidden;
   }
