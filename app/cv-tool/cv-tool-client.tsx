@@ -1,11 +1,11 @@
 "use client"
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import Link from "next/link"
 import { CvEditorForm } from "./_components/cv-editor-form"
 import { CvTemplate } from "./_components/cv-template"
-import { EMPTY_CV, sampleCvFor } from "./_components/default-cv"
-import { sanitizeCv } from "./_components/sanitize-cv"
+import { sampleCvFor } from "./_components/default-cv"
+import { EMPTY_STORE, STORAGE_KEY_V2, STORAGE_KEY_V2_UNREADABLE, cvOf, exportOf, importCv, loadStore, withEdit, type CvStore } from "./_components/cv-store"
 import {
   extractTranslatable,
   applyTranslatable,
@@ -15,7 +15,7 @@ import {
   type TranslatablePayload,
 } from "./_components/translate-payload"
 import { STORAGE_KEY, type CvData } from "./_components/cv-tool-types"
-import { CV_TOOL_LOCALE_KEY, cvToolStrings, localeFromImport, type CvToolLocale } from "./_components/cv-tool-i18n"
+import { CV_TOOL_LOCALE_KEY, cvToolStrings, type CvToolLocale } from "./_components/cv-tool-i18n"
 import "./cv-tool.css"
 
 // How far short of the container's bottom edge the last child sits (negative
@@ -38,7 +38,7 @@ const subscribeNever = () => () => {}
 const readInApp = () => IN_APP_BROWSER.test(navigator.userAgent)
 
 export function CvToolClient() {
-  const [cv, setCv] = useState<CvData>(EMPTY_CV)
+  const [store, setStore] = useState<CvStore>(EMPTY_STORE)
   const [locale, setLocale] = useState<CvToolLocale>("en")
   const [loaded, setLoaded] = useState(false)
   const [status, setStatus] = useState("")
@@ -57,6 +57,26 @@ export function CvToolClient() {
   const previewRef = useRef<HTMLDivElement>(null)
   const strings = cvToolStrings[locale].toolbar
   const sample = sampleCvFor(locale)
+  // Each language has its own CV; the editor and the template work on the one
+  // for the chosen language, so switching HU/EN switches the whole content.
+  const cv = useMemo(() => cvOf(store, locale), [store, locale])
+  const setCv = (next: CvData) => setStore((s) => withEdit(s, locale, next))
+  // Which language "Copy for AI translation" translated from and into, so the
+  // pasted result goes to exactly that version even if the language is
+  // switched in between.
+  const aiPlanRef = useRef<{ from: CvToolLocale; to: CvToolLocale } | null>(null)
+  // The latest store/language for callbacks that run later (a file read
+  // finishing), so they never act on what was current when they started.
+  const storeRef = useRef(store)
+  const localeRef = useRef(locale)
+  // Set when the stored CV could not be read or set aside safely: saving is
+  // then suspended so the stored records are never overwritten, while the CV
+  // can still be edited and exported from memory.
+  const persistBlockedRef = useRef(false)
+  useEffect(() => {
+    storeRef.current = store
+    localeRef.current = locale
+  }, [store, locale])
 
   useEffect(() => {
     let initialLocale: CvToolLocale = "en"
@@ -68,12 +88,22 @@ export function CvToolClient() {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setLocale(initialLocale)
 
-      const raw = localStorage.getItem(STORAGE_KEY)
-      if (raw) {
-        setCv(sanitizeCv(JSON.parse(raw), EMPTY_CV))
+      const rawV2 = localStorage.getItem(STORAGE_KEY_V2)
+      const loadedStore = loadStore(rawV2, localStorage.getItem(STORAGE_KEY), initialLocale)
+      setStore(loadedStore.store)
+      // An unusable record is set aside, never silently overwritten. If it
+      // cannot be set aside (storage full), saving is suspended instead, so
+      // neither it nor an older readable record is lost.
+      if (loadedStore.unreadableV2 && rawV2) {
+        try {
+          localStorage.setItem(STORAGE_KEY_V2_UNREADABLE, rawV2)
+        } catch {
+          persistBlockedRef.current = true
+        }
       }
     } catch {
-      // corrupt or inaccessible storage - fall back to the empty default
+      // inaccessible storage - start blank and do not write over whatever is there
+      persistBlockedRef.current = true
     }
     setLoaded(true)
   }, [])
@@ -89,16 +119,42 @@ export function CvToolClient() {
 
   useEffect(() => {
     if (!loaded) return
+    if (persistBlockedRef.current) {
+      setStatus(cvToolStrings[localeRef.current].toolbar.saveError)
+      return
+    }
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(cv))
+      const raw = JSON.stringify(store)
+      try {
+        localStorage.setItem(STORAGE_KEY_V2, raw)
+      } catch (error) {
+        // While migrating, the old record and the new one together can exceed
+        // the browser's storage quota. Free the old record, and put it back if
+        // the new one still does not fit, so a CV is never lost to a failed save.
+        const oldRaw = localStorage.getItem(STORAGE_KEY)
+        if (!oldRaw) throw error
+        localStorage.removeItem(STORAGE_KEY)
+        try {
+          localStorage.setItem(STORAGE_KEY_V2, raw)
+        } catch (retryError) {
+          try {
+            localStorage.setItem(STORAGE_KEY, oldRaw)
+          } catch {
+            // nothing more can be done here
+          }
+          throw retryError
+        }
+      }
+      // The old single-CV record has been carried into the new one, so drop it
+      // rather than keeping a second copy of the photo in browser storage.
+      localStorage.removeItem(STORAGE_KEY)
       // Status reflects the outcome of the write above (success/timestamp or
       // the catch below) - it can't be computed at render time.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setStatus(`${cvToolStrings[locale].toolbar.savedPrefix}${new Date().toLocaleTimeString()}`)
+      setStatus(`${cvToolStrings[localeRef.current].toolbar.savedPrefix}${new Date().toLocaleTimeString()}`)
     } catch {
-      setStatus(cvToolStrings[locale].toolbar.saveError)
+      setStatus(cvToolStrings[localeRef.current].toolbar.saveError)
     }
-  }, [cv, loaded, locale])
+  }, [store, loaded])
 
   useEffect(() => {
     if (!loaded) return
@@ -151,7 +207,7 @@ export function CvToolClient() {
   }, [loaded, mobileView])
 
   const handleExport = () => {
-    const blob = new Blob([JSON.stringify({ ...cv, locale }, null, 2)], { type: "application/json" })
+    const blob = new Blob([JSON.stringify(exportOf(store, locale), null, 2)], { type: "application/json" })
     const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = url
@@ -166,10 +222,12 @@ export function CvToolClient() {
     const reader = new FileReader()
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(reader.result as string)
-        setCv(sanitizeCv(parsed, EMPTY_CV))
-        const importedLocale = localeFromImport(parsed)
-        if (importedLocale) setLocale(importedLocale)
+        const parsed: unknown = JSON.parse(reader.result as string)
+        // The file is read asynchronously: use the latest state, not the one
+        // captured when the file was chosen.
+        const result = importCv(storeRef.current, parsed, localeRef.current)
+        setStore(result.store)
+        setLocale(result.locale)
         setStatus(strings.imported)
       } catch {
         setStatus(strings.importError)
@@ -180,12 +238,13 @@ export function CvToolClient() {
 
   const handleReset = () => {
     if (!confirm(strings.resetConfirm)) return
-    setCv(EMPTY_CV)
+    setStore(EMPTY_STORE)
   }
 
   const handleCopyForAi = async () => {
-    const targetLanguage = locale === "en" ? "Hungarian" : "English"
-    const prompt = buildTranslationPrompt(extractTranslatable(cv), targetLanguage)
+    const to: CvToolLocale = locale === "en" ? "hu" : "en"
+    aiPlanRef.current = { from: locale, to }
+    const prompt = buildTranslationPrompt(extractTranslatable(cv), to === "hu" ? "Hungarian" : "English")
     try {
       await navigator.clipboard.writeText(prompt)
       setStatus(strings.copiedForAi)
@@ -203,7 +262,18 @@ export function CvToolClient() {
         setStatus(strings.pasteAiWrongShape)
         return
       }
-      setCv(applyTranslatable(cv, parsed as TranslatablePayload))
+      // Anything that is not shaped like a translation (e.g. {} or an
+      // unrelated object) must not overwrite the other language's CV.
+      if (!looksLikeTranslatablePayload(parsed)) {
+        setStatus(strings.pasteAiError)
+        return
+      }
+      const plan = aiPlanRef.current ?? { from: locale, to: locale === "en" ? "hu" : "en" }
+      const hasContent = JSON.stringify(store[plan.to]) !== JSON.stringify(EMPTY_STORE[plan.to])
+      if (hasContent && !confirm(strings.overwriteConfirm)) return
+      const translated = applyTranslatable(store[plan.from], parsed as TranslatablePayload)
+      setStore((s) => ({ ...s, [plan.to]: { ...translated, photoDataUrl: null } }))
+      setLocale(plan.to)
       setStatus(strings.pasteAiSuccess)
     } catch {
       setStatus(strings.pasteAiError)
@@ -219,9 +289,9 @@ export function CvToolClient() {
         setStatus(strings.pasteJsonWrongShape)
         return
       }
-      setCv(sanitizeCv(parsed, EMPTY_CV))
-      const importedLocale = localeFromImport(parsed)
-      if (importedLocale) setLocale(importedLocale)
+      const result = importCv(store, parsed, locale)
+      setStore(result.store)
+      setLocale(result.locale)
       setStatus(strings.pasteJsonSuccess)
     } catch {
       setStatus(strings.pasteJsonError)
@@ -271,7 +341,14 @@ export function CvToolClient() {
           <button onClick={handleReset}>{strings.reset}</button>
           <button onClick={handleCopyForAi}>{strings.copyForAi}</button>
           <button onClick={handlePasteAiTranslation}>{strings.pasteAiTranslation}</button>
-          <button onClick={() => setLocale(locale === "en" ? "hu" : "en")}>{locale === "en" ? "HU" : "EN"}</button>
+          <span className="cv-tool-lang" role="group" aria-label={strings.languageGroup}>
+            <button className={locale === "en" ? "active" : ""} aria-pressed={locale === "en"} onClick={() => setLocale("en")}>
+              EN
+            </button>
+            <button className={locale === "hu" ? "active" : ""} aria-pressed={locale === "hu"} onClick={() => setLocale("hu")}>
+              HU
+            </button>
+          </span>
           <input
             ref={fileInputRef}
             type="file"

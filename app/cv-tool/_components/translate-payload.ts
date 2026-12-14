@@ -88,7 +88,9 @@ export function applyTranslatable(cv: CvData, translated: TranslatablePayload): 
 export function looksLikeFullCvData(v: unknown): boolean {
   if (!v || typeof v !== "object") return false
   const r = v as Record<string, unknown>
-  return typeof r.name === "string" && Array.isArray(r.education)
+  // A two-language export (an "en" and a "hu" CV) is a full export too.
+  const bilingual = !!r.en && typeof r.en === "object" && !!r.hu && typeof r.hu === "object"
+  return bilingual || (typeof r.name === "string" && Array.isArray(r.education))
 }
 
 // The reverse mistake: pasting a narrow translation payload (no "name", no
