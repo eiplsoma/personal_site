@@ -5,6 +5,18 @@ export type CvToolLocale = "en" | "hu"
 
 export const CV_TOOL_LOCALE_KEY = "cv-tool-locale-v1"
 
+// The language is stored per browser, separately from the CV content, so a
+// CV moved between browsers (JSON export -> import) used to keep the target
+// browser's own language: English content under Hungarian headings. The
+// export now carries the language, and an import reads it back. Anything
+// that is not exactly "en" or "hu" (older exports, hand-edited files) is
+// ignored and the browser's current language is left alone.
+export function localeFromImport(value: unknown): CvToolLocale | null {
+  if (!value || typeof value !== "object") return null
+  const locale = (value as Record<string, unknown>).locale
+  return locale === "en" || locale === "hu" ? locale : null
+}
+
 export const cvToolStrings = {
   en: {
     toolbar: {

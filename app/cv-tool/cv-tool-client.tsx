@@ -15,7 +15,7 @@ import {
   type TranslatablePayload,
 } from "./_components/translate-payload"
 import { STORAGE_KEY, type CvData } from "./_components/cv-tool-types"
-import { CV_TOOL_LOCALE_KEY, cvToolStrings, type CvToolLocale } from "./_components/cv-tool-i18n"
+import { CV_TOOL_LOCALE_KEY, cvToolStrings, localeFromImport, type CvToolLocale } from "./_components/cv-tool-i18n"
 import "./cv-tool.css"
 
 // How far short of the container's bottom edge the last child sits (negative
@@ -151,7 +151,7 @@ export function CvToolClient() {
   }, [loaded, mobileView])
 
   const handleExport = () => {
-    const blob = new Blob([JSON.stringify(cv, null, 2)], { type: "application/json" })
+    const blob = new Blob([JSON.stringify({ ...cv, locale }, null, 2)], { type: "application/json" })
     const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = url
@@ -168,6 +168,8 @@ export function CvToolClient() {
       try {
         const parsed = JSON.parse(reader.result as string)
         setCv(sanitizeCv(parsed, EMPTY_CV))
+        const importedLocale = localeFromImport(parsed)
+        if (importedLocale) setLocale(importedLocale)
         setStatus(strings.imported)
       } catch {
         setStatus(strings.importError)
@@ -218,6 +220,8 @@ export function CvToolClient() {
         return
       }
       setCv(sanitizeCv(parsed, EMPTY_CV))
+      const importedLocale = localeFromImport(parsed)
+      if (importedLocale) setLocale(importedLocale)
       setStatus(strings.pasteJsonSuccess)
     } catch {
       setStatus(strings.pasteJsonError)
